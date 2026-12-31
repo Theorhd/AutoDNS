@@ -1,0 +1,29 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>Label</key>
+    <string>com.autodns.watcher</string>
+    <key>ProgramArguments</key>
+    <array>
+        <string>/Library/Application Support/AutoDNS/setup_dns.sh</string>
+    </array>
+    <key>EnvironmentVariables</key>
+    <dict>
+        <key>AUTODNS_CONFIG</key>
+        <string>/etc/autodns.conf</string>
+    </dict>
+    <key>WatchPaths</key>
+    <array>
+        <string>/Library/Preferences/SystemConfiguration/com.apple.wifi.message-tracer.plist</string>
+        <string>/Library/Preferences/SystemConfiguration/com.apple.airport.preferences.plist</string>
+        <string>/var/run/resolv.conf</string>
+    </array>
+    <key>RunAtLoad</key>
+    <true/>
+    <key>StandardOutPath</key>
+    <string>/var/log/autodns.log</string>
+    <key>StandardErrorPath</key>
+    <string>/var/log/autodns.err</string>
+</dict>
+</plist>

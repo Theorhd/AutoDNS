@@ -1,0 +1,136 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  unix-lint-and-smoke:
+    name: Unix (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Syntax check Bash scripts
+        run: bash -n setup_dns.sh install.sh uninstall.sh autodns
+
+      - name: Verify executable bits on Unix scripts
+        run: |
+          for f in setup_dns.sh install.sh uninstall.sh autodns; do
+            test -x "$f" || { echo "Missing +x on $f"; exit 1; }
+          done
+
+      - name: Run ShellCheck (errors) on Linux
+        if: runner.os == 'Linux'
+        run: shellcheck --severity=error setup_dns.sh install.sh uninstall.sh autodns
+
+      - name: Validate launchd plist (macOS)
+        if: runner.os == 'macOS'
+        run: plutil -lint com.autodns.watcher.plist
+
+      - name: Validate launchd plist XML (Linux)
+        if: runner.os == 'Linux'
+        run: python3 -c "import plistlib; plistlib.load(open('com.autodns.watcher.plist', 'rb'))"
+
+      - name: Security invariants check (Unix)
+        run: |
+          if grep -rnE '^[[:space:]]*[^#]*(/tmp/autodns\.|chown "\$SUDO_USER")' setup_dns.sh install.sh uninstall.sh autodns com.autodns.watcher.plist; then
+            echo "Unsafe /tmp or chown pattern detected"
+            exit 1
+          fi
+
+      - name: Smoke tests & unit checks
+        run: |
+          bash setup_dns.sh --help >/dev/null
+          bash autodns help >/dev/null
+          bash setup_dns.sh --status >/dev/null
+          bash -c '
+            eval "$(sed -n "/^sanitize_log_text()/,/^}/p" setup_dns.sh)"
+            out="$(sanitize_log_text $'\''wifi\n\x1b[31mevil\r'\'')"
+            test "$out" = "wifi??[31mevil?" || { echo "Unexpected sanitized output: [$out]"; exit 1; }
+          '
+
+  windows-ps-check:
+    name: Windows (PowerShell 5.1 & 7)
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Parse check (Windows PowerShell 5.1)
+        shell: powershell
+        run: |
+          $ok = $true
+          foreach ($f in @('setup_dns.ps1', 'install.ps1', 'uninstall.ps1', 'autodns.ps1')) {
+            $tokens = $null
+            $errors = $null
+            [void][System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path -LiteralPath $f).Path, [ref]$tokens, [ref]$errors)
+            if ($errors.Count -gt 0) {
+              $ok = $false
+              Write-Error "$f parse errors:"
+              $errors | ForEach-Object { Write-Host "  Line $($_.Extent.StartLineNumber): $($_.Message)" }
+            } else {
+              Write-Host "$f (PS 5.1): OK"
+            }
+          }
+          if (-not $ok) { exit 1 }
+
+      - name: Parse check (PowerShell 7)
+        shell: pwsh
+        run: |
+          $ok = $true
+          foreach ($f in @('setup_dns.ps1', 'install.ps1', 'uninstall.ps1', 'autodns.ps1')) {
+            $tokens = $null
+            $errors = $null
+            [void][System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path -LiteralPath $f).Path, [ref]$tokens, [ref]$errors)
+            if ($errors.Count -gt 0) {
+              $ok = $false
+              Write-Error "$f parse errors:"
+              $errors | ForEach-Object { Write-Host "  Line $($_.Extent.StartLineNumber): $($_.Message)" }
+            } else {
+              Write-Host "$f (PS 7): OK"
+            }
+          }
+          if (-not $ok) { exit 1 }
+
+      - name: Security invariants check (Windows)
+        shell: pwsh
+        run: |
+          $psFiles = @('setup_dns.ps1', 'install.ps1', 'uninstall.ps1', 'autodns.ps1')
+          foreach ($pattern in @('Global\\AutoDNS_SetupLock', "'notepad\.exe'", "SetEnvironmentVariable\('Path'.*'Machine'\)")) {
+            $hits = Select-String -Path $psFiles -Pattern $pattern
+            if ($hits) {
+              Write-Error "Forbidden pattern found ($pattern): $hits"
+              exit 1
+            }
+          }
+          foreach ($bat in @('autodns.cmd', 'install.bat', 'uninstall.bat')) {
+            $content = Get-Content -LiteralPath $bat -Raw
+            if ($content -notmatch '%SystemRoot%\\System32\\WindowsPowerShell\\v1\.0\\powershell\.exe') {
+              Write-Error "$bat does not use full path to powershell.exe"
+              exit 1
+            }
+          }
+
+      - name: Smoke tests (Windows)
+        shell: pwsh
+        run: |
+          & .\setup_dns.ps1 -Help | Out-Null
+          & .\autodns.ps1 help | Out-Null
+          & .\setup_dns.ps1 -Status | Out-Null

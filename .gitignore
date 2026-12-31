@@ -1,0 +1,18 @@
+# OS / editor noise
+.DS_Store
+Thumbs.db
+desktop.ini
+*.swp
+*.swo
+*~
+
+# Local runtime / logs
+*.log
+*.err
+*.old
+*.state
+*.lock
+
+# Build / release outputs
+dist/
+release/

@@ -1,0 +1,115 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Version tag (ex: v1.0.1)'
+        required: true
+        type: string
+      prerelease:
+        description: 'Mark as prerelease'
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  release:
+    name: Build & Publish Release
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Resolve and validate version tag
+        id: meta
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
+          INPUT_PRERELEASE: ${{ inputs.prerelease }}
+          REF_NAME: ${{ github.ref_name }}
+          EVENT_NAME: ${{ github.event_name }}
+        run: |
+          if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
+            TAG="$INPUT_VERSION"
+          else
+            TAG="$REF_NAME"
+          fi
+          if ! [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[A-Za-z0-9.-]+)?$ ]]; then
+            echo "Invalid version tag: '$TAG' (expected vX.Y.Z or vX.Y.Z-prerelease)"
+            exit 1
+          fi
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          if [ "$INPUT_PRERELEASE" = "true" ] || [[ "$TAG" == *-* ]]; then
+            echo "prerelease=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "prerelease=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Quick syntax verification
+        run: |
+          bash -n setup_dns.sh install.sh uninstall.sh autodns
+          shellcheck --severity=error setup_dns.sh install.sh uninstall.sh autodns
+          python3 -c "import plistlib; plistlib.load(open('com.autodns.watcher.plist', 'rb'))"
+
+      - name: Package release archives
+        env:
+          TAG: ${{ steps.meta.outputs.tag }}
+        run: |
+          mkdir -p dist stage-unix/AutoDNS stage-win/AutoDNS
+
+          # Unix bundle (macOS & Linux)
+          cp autodns setup_dns.sh install.sh uninstall.sh stage-unix/AutoDNS/
+          cp autodns.conf com.autodns.watcher.plist README.md stage-unix/AutoDNS/
+          chmod 755 stage-unix/AutoDNS stage-unix/AutoDNS/autodns stage-unix/AutoDNS/*.sh
+          chmod 644 stage-unix/AutoDNS/autodns.conf stage-unix/AutoDNS/com.autodns.watcher.plist stage-unix/AutoDNS/README.md
+          tar -czf "dist/AutoDNS-${TAG}-unix.tar.gz" -C stage-unix AutoDNS
+          cp "dist/AutoDNS-${TAG}-unix.tar.gz" "dist/AutoDNS-unix.tar.gz"
+
+          # Windows bundle
+          cp autodns.ps1 autodns.cmd setup_dns.ps1 install.ps1 install.bat uninstall.ps1 uninstall.bat autodns.conf README.md stage-win/AutoDNS/
+          (cd stage-win && zip -r "../dist/AutoDNS-${TAG}-windows.zip" AutoDNS)
+          cp "dist/AutoDNS-${TAG}-windows.zip" "dist/AutoDNS-windows.zip"
+
+          # Checksums
+          (cd dist && sha256sum AutoDNS-*.tar.gz AutoDNS-*.zip > SHA256SUMS.txt)
+          ls -lh dist/
+          cat dist/SHA256SUMS.txt
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.meta.outputs.tag }}
+          PRERELEASE: ${{ steps.meta.outputs.prerelease }}
+          EVENT_NAME: ${{ github.event_name }}
+          TARGET_SHA: ${{ github.sha }}
+        run: |
+          ARGS=(
+            "$TAG"
+            dist/AutoDNS-unix.tar.gz
+            "dist/AutoDNS-${TAG}-unix.tar.gz"
+            dist/AutoDNS-windows.zip
+            "dist/AutoDNS-${TAG}-windows.zip"
+            dist/SHA256SUMS.txt
+            --title "AutoDNS $TAG"
+            --generate-notes
+          )
+          if [ "$PRERELEASE" = "true" ]; then
+            ARGS+=(--prerelease)
+          fi
+          if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
+            ARGS+=(--target "$TARGET_SHA")
+          fi
+          gh release create "${ARGS[@]}"
